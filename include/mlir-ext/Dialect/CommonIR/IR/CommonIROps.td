@@ -46,23 +46,71 @@ class CommonIR_Op<string mnemonic, list<Trait> traits = []> :
 }
 
 //===----------------------------------------------------------------------===//
-// Logical vector tiles are represented by builtin ranked tensors.
-def CommonIR_SimdScopeOp : CommonIR_Op<"simd_scope", [SingleBlock, RecursiveMemoryEffects]> {
-  let regions = (region SizedRegion<1>:$body);
-  let assemblyFormat = "attr-dict-with-keyword $body";
-}
-def CommonIR_SimdYieldOp : CommonIR_Op<"simd_yield", [Terminator, HasParent<"SimdScopeOp">]> {
-  let hasVerifier = 0;
-  let assemblyFormat = "attr-dict";
-}
-def CommonIR_VLoadOp : CommonIR_Op<"vload", []> {
-  let arguments = (ins Arg<CommonIR_BufType, "source", [MemRead]>:$src);
+// Vector-register access: tile.vload / tile.vstore
+//===----------------------------------------------------------------------===//
+//
+// These two ops are the only way data crosses between UB and a vector register
+// inside a SIMD region; everything in between is ordinary tensor/vector IR.
+//
+// The tensor is a *logical* view of one register's worth of elements: its shape
+// must equal the buffer tile's shape and its total bits must fit one register
+// (2048). Sub-register tiles are legal -- the tensor type bounds the lanes that
+// are meaningful, and the backend masks the rest -- but a bigger tile must be
+// expressed as a loop over subviews.
+//
+// `dist` is an optional *hint* naming the hardware distribution to force, for
+// benchmarking against the vendor frontend and for the cases the intent is not
+// recoverable from the shapes. The enum belongs to the target, so it is carried
+// as a string and validated by the Ascend lowering, not here.
+//
+// Neither op takes a mask or an index yet: masked stores and gather/scatter are
+// added when their lowering lands (M2). A plain load has no mask because the
+// backend does not zero inactive lanes for a rank-1 masked read -- it pushes the
+// mask into the consumers -- so masking belongs on the store or on tl.where.
+
+def CommonIR_VLoadOp : CommonIR_Op<"vload", [MemoryEffects<[MemRead]>]> {
+  let summary = "Read a UB tile into a vector register inside a SIMD region";
+  let description = [{
+    Example:
+    ```mlir
+    %v = tile.vload %tile : !tile.buf<[64], f32, #tile.UB> -> tensor<64xf32>
+    ```
+  }];
+  let arguments = (ins
+    Arg<CommonIR_BufType, "source", [MemRead]>:$src,
+    OptionalAttr<StrAttr>:$dist
+  );
   let results = (outs AnyRankedTensor:$result);
   let assemblyFormat = "$src attr-dict `:` type($src) `->` type($result)";
+  // `dist` is optional in the IR but ODS still requires it in the generated
+  // builders; keep the common "no hint" call site a two-argument call.
+  let builders = [
+    OpBuilder<(ins "::mlir::Type":$result, "::mlir::Value":$src), [{
+      build($_builder, $_state, result, src, ::mlir::StringAttr{});
+    }]>
+  ];
 }
-def CommonIR_VStoreOp : CommonIR_Op<"vstore", []> {
-  let arguments = (ins Arg<CommonIR_BufType, "destination", [MemWrite]>:$dst, AnyRankedTensor:$value);
+
+def CommonIR_VStoreOp : CommonIR_Op<"vstore", [MemoryEffects<[MemWrite]>]> {
+  let summary = "Write a vector register into a UB tile inside a SIMD region";
+  let description = [{
+    Example:
+    ```mlir
+    tile.vstore %tile, %v : !tile.buf<[64], f32, #tile.UB>, tensor<64xf32>
+    ```
+  }];
+  let arguments = (ins
+    Arg<CommonIR_BufType, "destination", [MemWrite]>:$dst,
+    AnyRankedTensor:$value,
+    OptionalAttr<StrAttr>:$dist
+  );
   let assemblyFormat = "$dst `,` $value attr-dict `:` type($dst) `,` type($value)";
+  // See VLoadOp: keep the no-hint call site a two-argument call.
+  let builders = [
+    OpBuilder<(ins "::mlir::Value":$dst, "::mlir::Value":$value), [{
+      build($_builder, $_state, dst, value, ::mlir::StringAttr{});
+    }]>
+  ];
 }
 
 // Memory Operations

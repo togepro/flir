@@ -19,6 +19,7 @@
 
 #include "triton/Tools/Sys/GetEnv.hpp"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include <cstdint>
 
 using namespace mlir;
@@ -28,29 +29,52 @@ using namespace mlir::triton::tile;
 // AllocOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult SimdScopeOp::verify() {
-  if ((*this)->getParentOfType<SimdScopeOp>())
-    return emitOpError("cannot nest SIMD regions");
-  if (getBody().front().empty() || !isa<SimdYieldOp>(getBody().front().back()))
-    return emitOpError("expected tile.simd_yield terminator");
-  return success();
+//===----------------------------------------------------------------------===//
+// VLoadOp / VStoreOp
+//===----------------------------------------------------------------------===//
+
+/// Total bits of one SIMD vector register. Duplicated here on purpose: flir is
+/// target-neutral and must not depend on the Ascend dialect.
+static constexpr int64_t kVectorRegisterBits = 2048;
+
+/// Distributions the Ascend lowering may be asked to force. Kept as strings so
+/// this dialect does not mirror the target's enum; the lowering rejects the rest
+/// and owns the semantics.
+static bool isKnownDist(StringRef dist) {
+  static constexpr StringLiteral kDists[] = {
+      "NORM",      "BRC_B8",     "BRC_B16",    "BRC_B32",    "E2B_B16",
+      "E2B_B32",   "BLK",        "UNPK_B8",    "UNPK_B16",   "UNPK4_B8",
+      "DINTLV_B8", "DINTLV_B16", "DINTLV_B32", "ONEPT_B8",   "ONEPT_B16",
+      "ONEPT_B32", "PK_B16",     "PK_B32",     "PK4_B32",    "INTLV_B8",
+      "INTLV_B16", "INTLV_B32",
+  };
+  return llvm::any_of(kDists, [&](StringLiteral known) { return known == dist; });
 }
 
-static LogicalResult verifySimdAccess(Operation *op, BufType buffer, RankedTensorType tensor) {
-  if (!op->getParentOfType<SimdScopeOp>())
-    return op->emitOpError("requires an enclosing tile.simd_scope");
-  if (buffer.getMemorySpace() != MemorySpace::UB || tensor.getRank() != 1 ||
-      !tensor.hasStaticShape() || buffer.getShape() != tensor.getShape() ||
+static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
+                                      RankedTensorType tensor, StringAttr dist) {
+  if (buffer.getMemorySpace() != MemorySpace::UB)
+    return op->emitOpError("requires a UB buffer");
+  if (!tensor.hasStaticShape() || buffer.getShape() != tensor.getShape() ||
       buffer.getElementType() != tensor.getElementType())
-    return op->emitOpError("expected matching rank-one static UB buffer and tensor types");
+    return op->emitOpError("expected a static tensor matching the buffer tile's "
+                           "shape and element type");
+  int64_t bits = tensor.getNumElements() * tensor.getElementTypeBitWidth();
+  if (bits > kVectorRegisterBits)
+    return op->emitOpError() << "tile is " << bits << " bits, but one SIMD "
+                             << "register holds " << kVectorRegisterBits
+                             << "; write a loop over smaller subviews";
+  if (dist && !isKnownDist(dist.getValue()))
+    return op->emitOpError() << "unknown dist hint '" << dist.getValue() << "'";
   return success();
 }
 
 LogicalResult VLoadOp::verify() {
-  return verifySimdAccess(*this, getSrc().getType(), getResult().getType());
+  return verifyVregAccess(*this, getSrc().getType(), getResult().getType(), getDistAttr());
 }
+
 LogicalResult VStoreOp::verify() {
-  return verifySimdAccess(*this, getDst().getType(), getValue().getType());
+  return verifyVregAccess(*this, getDst().getType(), getValue().getType(), getDistAttr());
 }
 
 LogicalResult AllocOp::verify() {
