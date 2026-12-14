@@ -102,11 +102,14 @@ def CommonIR_VStoreOp : CommonIR_Op<"vstore", [MemoryEffects<[MemWrite]>]> {
     ```mlir
     tile.vstore %tile, %v : !tile.buf<[64], f32, #tile.UB>, tensor<64xf32>
     tile.vstore %tile, %v, %m : ..., tensor<64xf32>, tensor<64xi1>
+    tile.vstore %lane, %s : !tile.buf<[1], f32, #tile.UB>, f32
     ```
   }];
   let arguments = (ins
     Arg<CommonIR_BufType, "destination", [MemWrite]>:$dst,
-    AnyRankedTensor:$value,
+    // A tensor matching the tile, or a scalar for a one-element tile: the latter
+    // is a whole-tile reduction stored back, and is what makes ONEPT expressible.
+    AnyType:$value,
     Optional<RankedTensorOf<[I1]>>:$mask,
     OptionalAttr<StrAttr>:$dist
   );

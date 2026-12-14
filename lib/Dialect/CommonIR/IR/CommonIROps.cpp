@@ -74,14 +74,24 @@ LogicalResult VLoadOp::verify() {
 }
 
 LogicalResult VStoreOp::verify() {
-  if (failed(verifyVregAccess(*this, getDst().getType(), getValue().getType(), getDistAttr())))
+  BufType dst = getDst().getType();
+  auto tensor = dyn_cast<RankedTensorType>(getValue().getType());
+  if (!tensor) {
+    // The scalar form: a whole-tile reduction read back into one lane.
+    if (dst.getShape() != ArrayRef<int64_t>{1} || getValue().getType() != dst.getElementType())
+      return emitOpError("expects a tensor matching the tile, or a scalar whose "
+                         "type matches a one-element tile");
+  } else if (failed(verifyVregAccess(*this, dst, tensor, getDistAttr()))) {
     return failure();
+  }
   // A masked store writes lanes of the same tile, so the mask carries exactly one
   // predicate lane per value lane.
   if (Value mask = getMask()) {
+    if (!tensor)
+      return emitOpError("a scalar store has a single lane and takes no mask");
     auto maskType = dyn_cast<RankedTensorType>(mask.getType());
     if (!maskType || !maskType.getElementType().isInteger(1) ||
-        maskType.getShape() != getValue().getType().getShape())
+        maskType.getShape() != tensor.getShape())
       return emitOpError("expects a mask with one i1 lane per value lane");
   }
   return success();
