@@ -74,7 +74,17 @@ LogicalResult VLoadOp::verify() {
 }
 
 LogicalResult VStoreOp::verify() {
-  return verifyVregAccess(*this, getDst().getType(), getValue().getType(), getDistAttr());
+  if (failed(verifyVregAccess(*this, getDst().getType(), getValue().getType(), getDistAttr())))
+    return failure();
+  // A masked store writes lanes of the same tile, so the mask carries exactly one
+  // predicate lane per value lane.
+  if (Value mask = getMask()) {
+    auto maskType = dyn_cast<RankedTensorType>(mask.getType());
+    if (!maskType || !maskType.getElementType().isInteger(1) ||
+        maskType.getShape() != getValue().getType().getShape())
+      return emitOpError("expects a mask with one i1 lane per value lane");
+  }
+  return success();
 }
 
 LogicalResult AllocOp::verify() {

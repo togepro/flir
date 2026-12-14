@@ -94,21 +94,27 @@ def CommonIR_VLoadOp : CommonIR_Op<"vload", [MemoryEffects<[MemRead]>]> {
 def CommonIR_VStoreOp : CommonIR_Op<"vstore", [MemoryEffects<[MemWrite]>]> {
   let summary = "Write a vector register into a UB tile inside a SIMD region";
   let description = [{
+    An optional `mask` writes only the active lanes, which is how a tail is
+    stored: the mask has one predicate lane per tile lane, so it is the same
+    shape as the value.
+
     Example:
     ```mlir
     tile.vstore %tile, %v : !tile.buf<[64], f32, #tile.UB>, tensor<64xf32>
+    tile.vstore %tile, %v, %m : ..., tensor<64xf32>, tensor<64xi1>
     ```
   }];
   let arguments = (ins
     Arg<CommonIR_BufType, "destination", [MemWrite]>:$dst,
     AnyRankedTensor:$value,
+    Optional<RankedTensorOf<[I1]>>:$mask,
     OptionalAttr<StrAttr>:$dist
   );
-  let assemblyFormat = "$dst `,` $value attr-dict `:` type($dst) `,` type($value)";
-  // See VLoadOp: keep the no-hint call site a two-argument call.
+  let assemblyFormat = "$dst `,` $value (`,` $mask^)? attr-dict `:` type($dst) `,` type($value) (`,` type($mask)^)?";
+  // See VLoadOp: keep the no-hint, no-mask call site a two-argument call.
   let builders = [
     OpBuilder<(ins "::mlir::Value":$dst, "::mlir::Value":$value), [{
-      build($_builder, $_state, dst, value, ::mlir::StringAttr{});
+      build($_builder, $_state, dst, value, /*mask=*/::mlir::Value{}, ::mlir::StringAttr{});
     }]>
   ];
 }
