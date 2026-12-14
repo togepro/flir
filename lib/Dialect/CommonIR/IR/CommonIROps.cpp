@@ -70,7 +70,20 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
 }
 
 LogicalResult VLoadOp::verify() {
-  return verifyVregAccess(*this, getSrc().getType(), getResult().getType(), getDistAttr());
+  if (failed(verifyVregAccess(*this, getSrc().getType(), getResult().getType(), getDistAttr())))
+    return failure();
+  // A gather has one element index per result lane, so the index vector is the
+  // same length as the tile and its width follows the element width.
+  if (Value index = getIndex()) {
+    auto indexType = dyn_cast<RankedTensorType>(index.getType());
+    if (!indexType || !indexType.hasStaticShape() ||
+        indexType.getNumElements() != getResult().getType().getNumElements())
+      return emitOpError("expects one gather index per result lane");
+    if (!indexType.getElementType().isInteger(32) &&
+        !indexType.getElementType().isInteger(16))
+      return emitOpError("expects 16- or 32-bit gather indices");
+  }
+  return success();
 }
 
 LogicalResult VStoreOp::verify() {

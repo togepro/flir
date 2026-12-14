@@ -71,22 +71,29 @@ class CommonIR_Op<string mnemonic, list<Trait> traits = []> :
 def CommonIR_VLoadOp : CommonIR_Op<"vload", [MemoryEffects<[MemRead]>]> {
   let summary = "Read a UB tile into a vector register inside a SIMD region";
   let description = [{
+    With `index`, the read is a gather: index lane i selects the element of the
+    tile that lands in lane i, so one index per result lane and the tile is not
+    read contiguously.
+
     Example:
     ```mlir
     %v = tile.vload %tile : !tile.buf<[64], f32, #tile.UB> -> tensor<64xf32>
+    %g = tile.vload %tile[%idx] : ..., tensor<64xi32> -> tensor<64xf32>
     ```
   }];
   let arguments = (ins
     Arg<CommonIR_BufType, "source", [MemRead]>:$src,
+    Optional<RankedTensorOf<[I32, I16]>>:$index,
     OptionalAttr<StrAttr>:$dist
   );
   let results = (outs AnyRankedTensor:$result);
-  let assemblyFormat = "$src attr-dict `:` type($src) `->` type($result)";
+  let assemblyFormat = "$src (`[` $index^ `]`)? attr-dict `:` type($src) (`,` type($index)^)? `->` type($result)";
   // `dist` is optional in the IR but ODS still requires it in the generated
   // builders; keep the common "no hint" call site a two-argument call.
   let builders = [
     OpBuilder<(ins "::mlir::Type":$result, "::mlir::Value":$src), [{
-      build($_builder, $_state, result, src, ::mlir::StringAttr{});
+      build($_builder, $_state, result, src, /*index=*/::mlir::Value{},
+            ::mlir::StringAttr{});
     }]>
   ];
 }
