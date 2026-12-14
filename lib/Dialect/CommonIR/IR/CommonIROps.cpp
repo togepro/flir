@@ -79,32 +79,6 @@ LogicalResult VStoreMaskOp::verify() {
   return verifySimdMask(*this, dataTy, getMask().getType());
 }
 
-LogicalResult VIntlvOp::verify() {
-  if (!(*this)->getParentOfType<SimdScopeOp>())
-    return emitOpError("requires an enclosing tile.simd_scope");
-  auto ty0 = getLhs().getType();
-  auto ty1 = getRhs().getType();
-  if (ty0 != ty1 || ty0 != getResult(0).getType() ||
-      ty0 != getResult(1).getType())
-    return emitOpError("operands and results must have the same type");
-  if (ty0.getRank() != 1 || !ty0.hasStaticShape())
-    return emitOpError("interleave operands must be rank-one static tensors");
-  return success();
-}
-
-LogicalResult VDeIntlvOp::verify() {
-  if (!(*this)->getParentOfType<SimdScopeOp>())
-    return emitOpError("requires an enclosing tile.simd_scope");
-  auto ty0 = getLhs().getType();
-  auto ty1 = getRhs().getType();
-  if (ty0 != ty1 || ty0 != getResult(0).getType() ||
-      ty0 != getResult(1).getType())
-    return emitOpError("operands and results must have the same type");
-  if (ty0.getRank() != 1 || !ty0.hasStaticShape())
-    return emitOpError("deinterleave operands must be rank-one static tensors");
-  return success();
-}
-
 LogicalResult AllocOp::verify() {
   return success();
 }

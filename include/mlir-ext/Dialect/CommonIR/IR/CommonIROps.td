@@ -77,18 +77,6 @@ def CommonIR_VStoreMaskOp : CommonIR_Op<"vstore_mask", []> {
   let assemblyFormat = "$dst `,` $value `,` $mask attr-dict `:` type($dst) `,` type($value) `,` type($mask)";
 }
 
-def CommonIR_VIntlvOp : CommonIR_Op<"vintlv", []> {
-  let arguments = (ins AnyRankedTensor:$lhs, AnyRankedTensor:$rhs);
-  let results = (outs AnyRankedTensor:$res0, AnyRankedTensor:$res1);
-  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($res0) `,` type($res1)";
-}
-
-def CommonIR_VDeIntlvOp : CommonIR_Op<"vdintlv", []> {
-  let arguments = (ins AnyRankedTensor:$lhs, AnyRankedTensor:$rhs);
-  let results = (outs AnyRankedTensor:$res0, AnyRankedTensor:$res1);
-  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($res0) `,` type($res1)";
-}
-
 // Memory Operations
 //===----------------------------------------------------------------------===//
 
