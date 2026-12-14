@@ -41,12 +41,22 @@ static constexpr int64_t kVectorRegisterBits = 2048;
 /// this dialect does not mirror the target's enum; the lowering rejects the rest
 /// and owns the semantics.
 static bool isKnownDist(StringRef dist) {
+  // The union of the target's load and store distributions: AVE's LoadDist and
+  // StoreDist. Which side accepts which is the lowering's business; this only
+  // catches typos.
   static constexpr StringLiteral kDists[] = {
-      "NORM",      "BRC_B8",     "BRC_B16",    "BRC_B32",    "E2B_B16",
-      "E2B_B32",   "BLK",        "UNPK_B8",    "UNPK_B16",   "UNPK4_B8",
-      "DINTLV_B8", "DINTLV_B16", "DINTLV_B32", "ONEPT_B8",   "ONEPT_B16",
-      "ONEPT_B32", "PK_B16",     "PK_B32",     "PK4_B32",    "INTLV_B8",
-      "INTLV_B16", "INTLV_B32",
+      // LoadDist
+      "NORM",      "BRC_B8",     "BRC_B16",    "BRC_B32",    "BRC_B64",
+      "E2B_B16",   "E2B_B32",    "BLK",        "UNPK_B8",    "UNPK_B16",
+      "UNPK_B32",  "UNPK4_B8",   "DINTLV_B8",  "DINTLV_B16", "DINTLV_B32",
+      "BDINTLV",   "SPLT2CHN_B8", "SPLT2CHN_B16", "SPLT4CHN_B8",
+      "US",        "DS",         "US_B8",      "US_B16",     "DS_B8",
+      "DS_B16",    "PK",
+      // StoreDist
+      "NORM_B8",   "NORM_B16",   "NORM_B32",   "NORM_B64",   "ONEPT_B8",
+      "ONEPT_B16", "ONEPT_B32",  "ONEPT_B64",  "PK_B16",     "PK_B32",
+      "PK_B64",    "PK4_B32",    "INTLV_B8",   "INTLV_B16",  "INTLV_B32",
+      "MRG4CHN_B8", "MRG2CHN_B8", "MRG2CHN_B16",
   };
   return llvm::any_of(kDists, [&](StringLiteral known) { return known == dist; });
 }
