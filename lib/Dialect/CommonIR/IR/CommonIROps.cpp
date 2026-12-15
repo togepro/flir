@@ -39,30 +39,45 @@ static constexpr int64_t kVectorRegisterBits = 2048;
 
 /// Distributions the Ascend lowering may be asked to force. Kept as strings so
 /// this dialect does not mirror the target's enum; the lowering rejects the rest
-/// and owns the semantics.
-static bool isKnownDist(StringRef dist) {
-  // The union of the target's load and store distributions: AVE's LoadDist and
-  // StoreDist. Which side accepts which is the lowering's business; this only
-  // catches typos.
+/// and owns the semantics. A load distribution is only meaningful on a load and
+/// a store distribution only on a store, so the two sets are checked separately.
+static bool isKnownLoadDist(StringRef dist) {
   static constexpr StringLiteral kDists[] = {
-      // LoadDist
       "NORM",      "BRC_B8",     "BRC_B16",    "BRC_B32",    "BRC_B64",
       "E2B_B16",   "E2B_B32",    "BLK",        "UNPK_B8",    "UNPK_B16",
       "UNPK_B32",  "UNPK4_B8",   "DINTLV_B8",  "DINTLV_B16", "DINTLV_B32",
       "BDINTLV",   "SPLT2CHN_B8", "SPLT2CHN_B16", "SPLT4CHN_B8",
       "US",        "DS",         "US_B8",      "US_B16",     "DS_B8",
       "DS_B16",    "PK",
-      // StoreDist
-      "NORM_B8",   "NORM_B16",   "NORM_B32",   "NORM_B64",   "ONEPT_B8",
-      "ONEPT_B16", "ONEPT_B32",  "ONEPT_B64",  "PK_B16",     "PK_B32",
-      "PK_B64",    "PK4_B32",    "INTLV_B8",   "INTLV_B16",  "INTLV_B32",
+  };
+  return llvm::any_of(kDists, [&](StringLiteral known) { return known == dist; });
+}
+
+static bool isKnownStoreDist(StringRef dist) {
+  static constexpr StringLiteral kDists[] = {
+      "NORM_B8",    "NORM_B16",   "NORM_B32",   "NORM_B64",   "ONEPT_B8",
+      "ONEPT_B16",  "ONEPT_B32",  "ONEPT_B64",  "PK_B16",     "PK_B32",
+      "PK_B64",     "PK4_B32",    "INTLV_B8",   "INTLV_B16",  "INTLV_B32",
       "MRG4CHN_B8", "MRG2CHN_B8", "MRG2CHN_B16",
   };
   return llvm::any_of(kDists, [&](StringLiteral known) { return known == dist; });
 }
 
+static LogicalResult verifyDist(Operation *op, StringAttr dist, bool isLoad) {
+  if (!dist)
+    return success();
+  bool known = isLoad ? isKnownLoadDist(dist.getValue())
+                      : isKnownStoreDist(dist.getValue());
+  if (!known)
+    return op->emitOpError()
+           << "unknown dist hint '" << dist.getValue() << "' for "
+           << (isLoad ? "tile.vload" : "tile.vstore")
+           << "; a load distribution cannot be used on a store and vice versa";
+  return success();
+}
+
 static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
-                                      RankedTensorType tensor, StringAttr dist) {
+                                      RankedTensorType tensor) {
   if (buffer.getMemorySpace() != MemorySpace::UB)
     return op->emitOpError("requires a UB buffer");
   if (!tensor.hasStaticShape() || buffer.getShape() != tensor.getShape() ||
@@ -74,13 +89,13 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
     return op->emitOpError() << "tile is " << bits << " bits, but one SIMD "
                              << "register holds " << kVectorRegisterBits
                              << "; write a loop over smaller subviews";
-  if (dist && !isKnownDist(dist.getValue()))
-    return op->emitOpError() << "unknown dist hint '" << dist.getValue() << "'";
   return success();
 }
 
 LogicalResult VLoadOp::verify() {
-  if (failed(verifyVregAccess(*this, getSrc().getType(), getResult().getType(), getDistAttr())))
+  if (failed(verifyDist(*this, getDistAttr(), /*isLoad=*/true)))
+    return failure();
+  if (failed(verifyVregAccess(*this, getSrc().getType(), getResult().getType())))
     return failure();
   // A gather has one element index per result lane, so the index vector is the
   // same length as the tile and its width follows the element width.
@@ -97,6 +112,8 @@ LogicalResult VLoadOp::verify() {
 }
 
 LogicalResult VStoreOp::verify() {
+  if (failed(verifyDist(*this, getDistAttr(), /*isLoad=*/false)))
+    return failure();
   BufType dst = getDst().getType();
   auto tensor = dyn_cast<RankedTensorType>(getValue().getType());
   if (!tensor) {
@@ -104,7 +121,7 @@ LogicalResult VStoreOp::verify() {
     if (dst.getShape() != ArrayRef<int64_t>{1} || getValue().getType() != dst.getElementType())
       return emitOpError("expects a tensor matching the tile, or a scalar whose "
                          "type matches a one-element tile");
-  } else if (failed(verifyVregAccess(*this, dst, tensor, getDistAttr()))) {
+  } else if (failed(verifyVregAccess(*this, dst, tensor))) {
     return failure();
   }
   // A scatter writes value lane i at element index[i] of the tile.
