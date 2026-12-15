@@ -60,24 +60,28 @@ class CommonIR_Op<string mnemonic, list<Trait> traits = []> :
 //
 // `dist` is an optional *hint* naming the hardware distribution to force, for
 // benchmarking against the vendor frontend and for the cases the intent is not
-// recoverable from the shapes. The enum belongs to the target, so it is carried
-// as a string and validated by the Ascend lowering, not here.
+// recoverable from the shapes. The names are the Ascend SIMD contract; flir
+// carries them as strings to avoid a target header dependency, and validates
+// them here against separate load/store whitelists. Keep those lists in sync
+// with HIVMAVE's LoadDist/StoreDist when the target enum changes.
 //
-// Neither op takes a mask or an index yet: masked stores and gather/scatter are
-// added when their lowering lands (M2). A plain load has no mask because the
-// backend does not zero inactive lanes for a rank-1 masked read -- it pushes the
-// mask into the consumers -- so masking belongs on the store or on tl.where.
+// Both ops accept an optional `index` (one index per result/value lane, with
+// the same shape as the tile) for gather/scatter; `vstore` also accepts an
+// optional `mask` with one i1 lane per value lane. A plain load has no mask
+// because the backend does not zero inactive lanes for a rank-1 masked read --
+// it pushes the mask into the consumers -- so masking belongs on the store or
+// on tl.where.
 
-def CommonIR_VLoadOp : CommonIR_Op<"vload", [MemoryEffects<[MemRead]>]> {
+def CommonIR_VLoadOp : CommonIR_Op<"vload"> {
   let summary = "Read a UB tile into a vector register inside a SIMD region";
   let description = [{
     With `index`, the read is a gather: index lane i selects the element of the
     tile that lands in lane i, so one index per result lane and the tile is not
-    read contiguously.
+    read contiguously. The index tensor has the same shape as the result.
 
     Example:
     ```mlir
-    %v = tile.vload %tile : !tile.buf<[64], f32, #tile.UB> -> tensor<64xf32>
+    %v = tile.vload %tile : !tile.buf<[64], f32, ub> -> tensor<64xf32>
     %g = tile.vload %tile[%idx] : ..., tensor<64xi32> -> tensor<64xf32>
     ```
   }];
@@ -98,7 +102,7 @@ def CommonIR_VLoadOp : CommonIR_Op<"vload", [MemoryEffects<[MemRead]>]> {
   ];
 }
 
-def CommonIR_VStoreOp : CommonIR_Op<"vstore", [AttrSizedOperandSegments, MemoryEffects<[MemWrite]>]> {
+def CommonIR_VStoreOp : CommonIR_Op<"vstore", [AttrSizedOperandSegments]> {
   let summary = "Write a vector register into a UB tile inside a SIMD region";
   let description = [{
     An optional `mask` writes only the active lanes, which is how a tail is
@@ -106,20 +110,23 @@ def CommonIR_VStoreOp : CommonIR_Op<"vstore", [AttrSizedOperandSegments, MemoryE
     shape as the value.
 
     An optional `index` makes the store a scatter: value lane i is written to
-    element index[i] of the tile, so there is one index per value lane.
+    element index[i] of the tile, so there is one index per value lane; the index
+    tensor has the same shape as the value.
 
     Example:
     ```mlir
-    tile.vstore %tile, %v : !tile.buf<[64], f32, #tile.UB>, tensor<64xf32>
+    tile.vstore %tile, %v : !tile.buf<[64], f32, ub>, tensor<64xf32>
     tile.vstore %tile, %v mask %m : ..., tensor<64xf32>, tensor<64xi1>
     tile.vstore %tile, %v [%idx] : ..., tensor<64xf32>, tensor<64xi32>
-    tile.vstore %lane, %s : !tile.buf<[1], f32, #tile.UB>, f32
+    tile.vstore %lane, %s : !tile.buf<[1], f32, ub>, f32
+    tile.vstore %lane2, %s : !tile.buf<[1,1], f32, ub>, f32
     ```
   }];
   let arguments = (ins
     Arg<CommonIR_BufType, "destination", [MemWrite]>:$dst,
-    // A tensor matching the tile, or a scalar for a one-element tile: the latter
-    // is a whole-tile reduction stored back, and is what makes ONEPT expressible.
+    // A tensor matching the tile, or a scalar for a static one-element tile
+    // (any shape with one element, e.g. [1] or [1,1]): the latter is a whole-tile
+    // reduction stored back, and is what makes ONEPT expressible.
     AnyType:$value,
     Optional<RankedTensorOf<[I32, I16]>>:$index,
     Optional<RankedTensorOf<[I1]>>:$mask,

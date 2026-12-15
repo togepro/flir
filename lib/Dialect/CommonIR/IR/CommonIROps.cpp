@@ -26,10 +26,6 @@ using namespace mlir;
 using namespace mlir::triton::tile;
 
 //===----------------------------------------------------------------------===//
-// AllocOp
-//===----------------------------------------------------------------------===//
-
-//===----------------------------------------------------------------------===//
 // VLoadOp / VStoreOp
 //===----------------------------------------------------------------------===//
 
@@ -66,14 +62,20 @@ static bool isKnownStoreDist(StringRef dist) {
 static LogicalResult verifyDist(Operation *op, StringAttr dist, bool isLoad) {
   if (!dist)
     return success();
-  bool known = isLoad ? isKnownLoadDist(dist.getValue())
-                      : isKnownStoreDist(dist.getValue());
-  if (!known)
+  StringRef value = dist.getValue();
+  bool known = isLoad ? isKnownLoadDist(value) : isKnownStoreDist(value);
+  if (known)
+    return success();
+  bool otherSide = isLoad ? isKnownStoreDist(value) : isKnownLoadDist(value);
+  if (otherSide)
     return op->emitOpError()
-           << "unknown dist hint '" << dist.getValue() << "' for "
+           << "unknown dist hint '" << value << "' for "
            << (isLoad ? "tile.vload" : "tile.vstore")
-           << "; a load distribution cannot be used on a store and vice versa";
-  return success();
+           << "; it is a " << (isLoad ? "store" : "load")
+           << " distribution, not a " << (isLoad ? "load" : "store")
+           << " distribution";
+  return op->emitOpError() << "unknown dist hint '" << value << "' for "
+                           << (isLoad ? "tile.vload" : "tile.vstore");
 }
 
 static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
@@ -92,22 +94,54 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
   return success();
 }
 
+/// An index is a per-lane coordinate vector, so it carries exactly the shape of
+/// the result/value tensor. Matching the mask rule here catches a transposed
+/// index tensor before it reaches the target lowering.
+static LogicalResult verifyIndex(Operation *op, Value index,
+                                 ArrayRef<int64_t> shape, StringRef role) {
+  auto indexType = dyn_cast<RankedTensorType>(index.getType());
+  if (!indexType || !indexType.hasStaticShape() ||
+      indexType.getShape() != shape)
+    return op->emitOpError() << "expects one " << role
+                             << " index per lane with the tile's shape";
+  if (!indexType.getElementType().isInteger(32) &&
+      !indexType.getElementType().isInteger(16))
+    return op->emitOpError() << "expects 16- or 32-bit " << role << " indices";
+  return success();
+}
+
+/// The scalar store is the ONEPT form. Its destination still goes through the
+/// UB/static/width rules; only the value is a scalar instead of a tensor. Any
+/// static one-element tile shape is accepted (`[1]`, `[1,1]`, ...).
+static LogicalResult verifyScalarVregAccess(Operation *op, BufType buffer,
+                                            Type valueType) {
+  if (valueType != buffer.getElementType())
+    return op->emitOpError("expects a tensor matching the tile, or a scalar "
+                           "whose type matches a one-element tile");
+  int64_t elements = 1;
+  for (int64_t dim : buffer.getShape()) {
+    if (ShapedType::isDynamic(dim))
+      return op->emitOpError("expects a static one-element tile for a scalar store");
+    elements *= dim;
+    if (elements != 1)
+      return op->emitOpError("expects a one-element tile for a scalar store");
+  }
+  auto asTensor = RankedTensorType::get(buffer.getShape(),
+                                        buffer.getElementType());
+  return verifyVregAccess(op, buffer, asTensor);
+}
+
 LogicalResult VLoadOp::verify() {
   if (failed(verifyDist(*this, getDistAttr(), /*isLoad=*/true)))
     return failure();
   if (failed(verifyVregAccess(*this, getSrc().getType(), getResult().getType())))
     return failure();
-  // A gather has one element index per result lane, so the index vector is the
-  // same length as the tile and its width follows the element width.
-  if (Value index = getIndex()) {
-    auto indexType = dyn_cast<RankedTensorType>(index.getType());
-    if (!indexType || !indexType.hasStaticShape() ||
-        indexType.getNumElements() != getResult().getType().getNumElements())
-      return emitOpError("expects one gather index per result lane");
-    if (!indexType.getElementType().isInteger(32) &&
-        !indexType.getElementType().isInteger(16))
-      return emitOpError("expects 16- or 32-bit gather indices");
-  }
+  // A gather has one element index per result lane; the index tensor has the
+  // same shape as the result (matching the mask rule).
+  if (Value index = getIndex())
+    if (failed(verifyIndex(*this, index, getResult().getType().getShape(),
+                           "gather")))
+      return failure();
   return success();
 }
 
@@ -118,9 +152,8 @@ LogicalResult VStoreOp::verify() {
   auto tensor = dyn_cast<RankedTensorType>(getValue().getType());
   if (!tensor) {
     // The scalar form: a whole-tile reduction read back into one lane.
-    if (dst.getShape() != ArrayRef<int64_t>{1} || getValue().getType() != dst.getElementType())
-      return emitOpError("expects a tensor matching the tile, or a scalar whose "
-                         "type matches a one-element tile");
+    if (failed(verifyScalarVregAccess(*this, dst, getValue().getType())))
+      return failure();
   } else if (failed(verifyVregAccess(*this, dst, tensor))) {
     return failure();
   }
@@ -128,13 +161,8 @@ LogicalResult VStoreOp::verify() {
   if (Value index = getIndex()) {
     if (!tensor)
       return emitOpError("a scalar store has a single lane and takes no index");
-    auto indexType = dyn_cast<RankedTensorType>(index.getType());
-    if (!indexType || !indexType.hasStaticShape() ||
-        indexType.getNumElements() != tensor.getNumElements())
-      return emitOpError("expects one scatter index per value lane");
-    if (!indexType.getElementType().isInteger(32) &&
-        !indexType.getElementType().isInteger(16))
-      return emitOpError("expects 16- or 32-bit scatter indices");
+    if (failed(verifyIndex(*this, index, tensor.getShape(), "scatter")))
+      return failure();
   }
   // A masked store writes lanes of the same tile, so the mask carries exactly one
   // predicate lane per value lane.
@@ -148,6 +176,10 @@ LogicalResult VStoreOp::verify() {
   }
   return success();
 }
+
+//===----------------------------------------------------------------------===//
+// AllocOp
+//===----------------------------------------------------------------------===//
 
 LogicalResult AllocOp::verify() {
   return success();
