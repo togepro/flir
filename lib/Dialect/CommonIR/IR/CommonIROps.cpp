@@ -107,6 +107,18 @@ LogicalResult VStoreOp::verify() {
   } else if (failed(verifyVregAccess(*this, dst, tensor, getDistAttr()))) {
     return failure();
   }
+  // A scatter writes value lane i at element index[i] of the tile.
+  if (Value index = getIndex()) {
+    if (!tensor)
+      return emitOpError("a scalar store has a single lane and takes no index");
+    auto indexType = dyn_cast<RankedTensorType>(index.getType());
+    if (!indexType || !indexType.hasStaticShape() ||
+        indexType.getNumElements() != tensor.getNumElements())
+      return emitOpError("expects one scatter index per value lane");
+    if (!indexType.getElementType().isInteger(32) &&
+        !indexType.getElementType().isInteger(16))
+      return emitOpError("expects 16- or 32-bit scatter indices");
+  }
   // A masked store writes lanes of the same tile, so the mask carries exactly one
   // predicate lane per value lane.
   if (Value mask = getMask()) {

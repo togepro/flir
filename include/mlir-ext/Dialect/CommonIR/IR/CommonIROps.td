@@ -98,17 +98,21 @@ def CommonIR_VLoadOp : CommonIR_Op<"vload", [MemoryEffects<[MemRead]>]> {
   ];
 }
 
-def CommonIR_VStoreOp : CommonIR_Op<"vstore", [MemoryEffects<[MemWrite]>]> {
+def CommonIR_VStoreOp : CommonIR_Op<"vstore", [AttrSizedOperandSegments, MemoryEffects<[MemWrite]>]> {
   let summary = "Write a vector register into a UB tile inside a SIMD region";
   let description = [{
     An optional `mask` writes only the active lanes, which is how a tail is
     stored: the mask has one predicate lane per tile lane, so it is the same
     shape as the value.
 
+    An optional `index` makes the store a scatter: value lane i is written to
+    element index[i] of the tile, so there is one index per value lane.
+
     Example:
     ```mlir
     tile.vstore %tile, %v : !tile.buf<[64], f32, #tile.UB>, tensor<64xf32>
-    tile.vstore %tile, %v, %m : ..., tensor<64xf32>, tensor<64xi1>
+    tile.vstore %tile, %v mask %m : ..., tensor<64xf32>, tensor<64xi1>
+    tile.vstore %tile, %v [%idx] : ..., tensor<64xf32>, tensor<64xi32>
     tile.vstore %lane, %s : !tile.buf<[1], f32, #tile.UB>, f32
     ```
   }];
@@ -117,14 +121,16 @@ def CommonIR_VStoreOp : CommonIR_Op<"vstore", [MemoryEffects<[MemWrite]>]> {
     // A tensor matching the tile, or a scalar for a one-element tile: the latter
     // is a whole-tile reduction stored back, and is what makes ONEPT expressible.
     AnyType:$value,
+    Optional<RankedTensorOf<[I32, I16]>>:$index,
     Optional<RankedTensorOf<[I1]>>:$mask,
     OptionalAttr<StrAttr>:$dist
   );
-  let assemblyFormat = "$dst `,` $value (`,` $mask^)? attr-dict `:` type($dst) `,` type($value) (`,` type($mask)^)?";
-  // See VLoadOp: keep the no-hint, no-mask call site a two-argument call.
+  let assemblyFormat = "$dst `,` $value (`[` $index^ `]`)? (`mask` $mask^)? attr-dict `:` type($dst) `,` type($value) (`[` type($index)^ `]`)? (`mask` type($mask)^)?";
+  // See VLoadOp: keep the no-index, no-mask, no-hint call site a two-argument call.
   let builders = [
     OpBuilder<(ins "::mlir::Value":$dst, "::mlir::Value":$value), [{
-      build($_builder, $_state, dst, value, /*mask=*/::mlir::Value{}, ::mlir::StringAttr{});
+      build($_builder, $_state, dst, value, /*index=*/::mlir::Value{},
+            /*mask=*/::mlir::Value{}, ::mlir::StringAttr{});
     }]>
   ];
 }
