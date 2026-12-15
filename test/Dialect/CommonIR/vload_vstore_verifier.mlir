@@ -148,15 +148,40 @@ func.func @dintlv_hint(%b: !tile.buf<[64], f32, ub>) -> tensor<64xf32> {
 // -----
 
 func.func @gather_i16_non16_element(%b: !tile.buf<[64], f32, ub>, %idx: tensor<64xi16>) -> tensor<64xf32> {
-  // expected-error@+1 {{'tile.vload' op i16 gather indices require 16-bit result elements}}
+  // expected-error@+1 {{'tile.vload' op 32-bit gather results require i32 indices}}
   %0 = tile.vload %b[%idx] : !tile.buf<[64], f32, ub>, tensor<64xi16> -> tensor<64xf32>
   return %0 : tensor<64xf32>
 }
 
 // -----
 
-func.func @gather_oversized_index(%b: !tile.buf<[256], i8, ub>, %idx: tensor<256xi32>) -> tensor<256xi8> {
-  // expected-error@+1 {{'tile.vload' op index vector is larger than one SIMD register}}
+func.func @gather_i32_on_16bit(%b: !tile.buf<[128], f16, ub>, %idx: tensor<128xi32>) -> tensor<128xf16> {
+  // expected-error@+1 {{'tile.vload' op 16-bit gather results require i16 indices}}
+  %0 = tile.vload %b[%idx] : !tile.buf<[128], f16, ub>, tensor<128xi32> -> tensor<128xf16>
+  return %0 : tensor<128xf16>
+}
+
+// -----
+
+func.func @gather_i8_tile(%b: !tile.buf<[256], i8, ub>, %idx: tensor<256xi32>) -> tensor<256xi8> {
+  // expected-error@+1 {{'tile.vload' op gather supports 16- and 32-bit element types only}}
   %0 = tile.vload %b[%idx] : !tile.buf<[256], i8, ub>, tensor<256xi32> -> tensor<256xi8>
   return %0 : tensor<256xi8>
 }
+
+// -----
+
+func.func @load_index_with_dist(%b: !tile.buf<[64], f32, ub>, %idx: tensor<64xi32>) -> tensor<64xf32> {
+  // expected-error@+1 {{'tile.vload' op a dist hint cannot be combined with an indexed load}}
+  %0 = tile.vload %b[%idx] {dist = "NORM"} : !tile.buf<[64], f32, ub>, tensor<64xi32> -> tensor<64xf32>
+  return %0 : tensor<64xf32>
+}
+
+// -----
+
+func.func @store_index_with_dist(%b: !tile.buf<[64], f32, ub>, %v: tensor<64xf32>, %idx: tensor<64xi32>) {
+  // expected-error@+1 {{'tile.vstore' op a dist hint cannot be combined with an indexed store}}
+  tile.vstore %b, %v[%idx] {dist = "NORM_B32"} : !tile.buf<[64], f32, ub>, tensor<64xf32>[tensor<64xi32>]
+  return
+}
+

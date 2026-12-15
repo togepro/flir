@@ -95,6 +95,8 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
                                       RankedTensorType tensor) {
   if (buffer.getMemorySpace() != MemorySpace::UB)
     return op->emitOpError("requires a UB buffer");
+  if (buffer.getShape().empty() || tensor.getRank() == 0)
+    return op->emitOpError("requires a rank >= 1 tile");
   if (!tensor.hasStaticShape() || buffer.getShape() != tensor.getShape() ||
       buffer.getElementType() != tensor.getElementType())
     return op->emitOpError("expected a static tensor matching the buffer tile's "
@@ -159,11 +161,19 @@ LogicalResult VLoadOp::verify() {
   // A gather has one element index per result lane; the index tensor has the
   // same shape as the result (matching the mask rule).
   if (Value index = getIndex()) {
+    if (getDistAttr())
+      return emitOpError("a dist hint cannot be combined with an indexed load");
     auto resultType = getResult().getType();
-    if (auto indexType = dyn_cast<RankedTensorType>(index.getType()))
-      if (indexType.getElementType().isInteger(16) &&
-          resultType.getElementTypeBitWidth() != 16)
-        return emitOpError("i16 gather indices require 16-bit result elements");
+    int64_t elemBits = resultType.getElementTypeBitWidth();
+    if (elemBits != 16 && elemBits != 32)
+      return emitOpError("gather supports 16- and 32-bit element types only");
+    auto indexType = dyn_cast<RankedTensorType>(index.getType());
+    if (indexType) {
+      if (elemBits == 16 && !indexType.getElementType().isInteger(16))
+        return emitOpError("16-bit gather results require i16 indices");
+      if (elemBits == 32 && !indexType.getElementType().isInteger(32))
+        return emitOpError("32-bit gather results require i32 indices");
+    }
     if (failed(verifyIndex(*this, index, resultType.getShape(), "gather",
                            /*allowI16=*/true)))
       return failure();
@@ -185,6 +195,8 @@ LogicalResult VStoreOp::verify() {
   }
   // A scatter writes value lane i at element index[i] of the tile.
   if (Value index = getIndex()) {
+    if (getDistAttr())
+      return emitOpError("a dist hint cannot be combined with an indexed store");
     if (!tensor)
       return emitOpError("a scalar store has a single lane and takes no index");
     if (tensor.getElementTypeBitWidth() != 32)
