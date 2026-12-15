@@ -144,3 +144,19 @@ func.func @dintlv_hint(%b: !tile.buf<[64], f32, ub>) -> tensor<64xf32> {
   %0 = tile.vload %b {dist = "DINTLV_B32"} : !tile.buf<[64], f32, ub> -> tensor<64xf32>
   return %0 : tensor<64xf32>
 }
+
+// -----
+
+func.func @gather_i16_non16_element(%b: !tile.buf<[64], f32, ub>, %idx: tensor<64xi16>) -> tensor<64xf32> {
+  // expected-error@+1 {{'tile.vload' op i16 gather indices require 16-bit result elements}}
+  %0 = tile.vload %b[%idx] : !tile.buf<[64], f32, ub>, tensor<64xi16> -> tensor<64xf32>
+  return %0 : tensor<64xf32>
+}
+
+// -----
+
+func.func @gather_oversized_index(%b: !tile.buf<[256], i8, ub>, %idx: tensor<256xi32>) -> tensor<256xi8> {
+  // expected-error@+1 {{'tile.vload' op index vector is larger than one SIMD register}}
+  %0 = tile.vload %b[%idx] : !tile.buf<[256], i8, ub>, tensor<256xi32> -> tensor<256xi8>
+  return %0 : tensor<256xi8>
+}

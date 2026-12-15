@@ -124,6 +124,9 @@ static LogicalResult verifyIndex(Operation *op, Value index,
     return op->emitOpError()
            << "expects " << (allowI16 ? "16- or 32-bit " : "32-bit ") << role
            << " indices";
+  if (indexType.getNumElements() * indexType.getElementTypeBitWidth() >
+      kVectorRegisterBits)
+    return op->emitOpError() << "index vector is larger than one SIMD register";
   return success();
 }
 
@@ -155,10 +158,16 @@ LogicalResult VLoadOp::verify() {
     return failure();
   // A gather has one element index per result lane; the index tensor has the
   // same shape as the result (matching the mask rule).
-  if (Value index = getIndex())
-    if (failed(verifyIndex(*this, index, getResult().getType().getShape(),
-                           "gather", /*allowI16=*/true)))
+  if (Value index = getIndex()) {
+    auto resultType = getResult().getType();
+    if (auto indexType = dyn_cast<RankedTensorType>(index.getType()))
+      if (indexType.getElementType().isInteger(16) &&
+          resultType.getElementTypeBitWidth() != 16)
+        return emitOpError("i16 gather indices require 16-bit result elements");
+    if (failed(verifyIndex(*this, index, resultType.getShape(), "gather",
+                           /*allowI16=*/true)))
       return failure();
+  }
   return success();
 }
 
