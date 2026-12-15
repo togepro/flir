@@ -41,12 +41,18 @@ static bool isKnownLoadDist(StringRef dist) {
   static constexpr StringLiteral kDists[] = {
       "NORM",      "BRC_B8",     "BRC_B16",    "BRC_B32",    "BRC_B64",
       "E2B_B16",   "E2B_B32",    "BLK",        "UNPK_B8",    "UNPK_B16",
-      "UNPK_B32",  "UNPK4_B8",   "DINTLV_B8",  "DINTLV_B16", "DINTLV_B32",
+      "UNPK_B32",  "UNPK4_B8",
       "BDINTLV",   "SPLT2CHN_B8", "SPLT2CHN_B16", "SPLT4CHN_B8",
       "US",        "DS",         "US_B8",      "US_B16",     "DS_B8",
       "DS_B16",    "PK",
   };
   return llvm::any_of(kDists, [&](StringLiteral known) { return known == dist; });
+}
+
+/// AVE's deinterleaving loads produce two destination registers, which the
+/// current single-result hint path cannot represent yet.
+static bool isMultiResultLoadDist(StringRef dist) {
+  return dist == "DINTLV_B8" || dist == "DINTLV_B16" || dist == "DINTLV_B32";
 }
 
 static bool isKnownStoreDist(StringRef dist) {
@@ -63,10 +69,17 @@ static LogicalResult verifyDist(Operation *op, StringAttr dist, bool isLoad) {
   if (!dist)
     return success();
   StringRef value = dist.getValue();
+  if (isLoad && isMultiResultLoadDist(value))
+    return op->emitOpError()
+           << "dist hint '" << value
+           << "' is a two-register deinterleaving load and is not supported by "
+              "the single-result hint path";
   bool known = isLoad ? isKnownLoadDist(value) : isKnownStoreDist(value);
   if (known)
     return success();
-  bool otherSide = isLoad ? isKnownStoreDist(value) : isKnownLoadDist(value);
+  bool otherSide =
+      isLoad ? isKnownStoreDist(value)
+             : (isKnownLoadDist(value) || isMultiResultLoadDist(value));
   if (otherSide)
     return op->emitOpError()
            << "unknown dist hint '" << value << "' for "
@@ -98,15 +111,19 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
 /// the result/value tensor. Matching the mask rule here catches a transposed
 /// index tensor before it reaches the target lowering.
 static LogicalResult verifyIndex(Operation *op, Value index,
-                                 ArrayRef<int64_t> shape, StringRef role) {
+                                 ArrayRef<int64_t> shape, StringRef role,
+                                 bool allowI16) {
   auto indexType = dyn_cast<RankedTensorType>(index.getType());
   if (!indexType || !indexType.hasStaticShape() ||
       indexType.getShape() != shape)
     return op->emitOpError() << "expects one " << role
                              << " index per lane with the tile's shape";
-  if (!indexType.getElementType().isInteger(32) &&
-      !indexType.getElementType().isInteger(16))
-    return op->emitOpError() << "expects 16- or 32-bit " << role << " indices";
+  bool ok = indexType.getElementType().isInteger(32) ||
+            (allowI16 && indexType.getElementType().isInteger(16));
+  if (!ok)
+    return op->emitOpError()
+           << "expects " << (allowI16 ? "16- or 32-bit " : "32-bit ") << role
+           << " indices";
   return success();
 }
 
@@ -140,7 +157,7 @@ LogicalResult VLoadOp::verify() {
   // same shape as the result (matching the mask rule).
   if (Value index = getIndex())
     if (failed(verifyIndex(*this, index, getResult().getType().getShape(),
-                           "gather")))
+                           "gather", /*allowI16=*/true)))
       return failure();
   return success();
 }
@@ -161,7 +178,10 @@ LogicalResult VStoreOp::verify() {
   if (Value index = getIndex()) {
     if (!tensor)
       return emitOpError("a scalar store has a single lane and takes no index");
-    if (failed(verifyIndex(*this, index, tensor.getShape(), "scatter")))
+    if (tensor.getElementTypeBitWidth() != 32)
+      return emitOpError("scatter supports 32-bit element types only");
+    if (failed(verifyIndex(*this, index, tensor.getShape(), "scatter",
+                           /*allowI16=*/false)))
       return failure();
   }
   // A masked store writes lanes of the same tile, so the mask carries exactly one

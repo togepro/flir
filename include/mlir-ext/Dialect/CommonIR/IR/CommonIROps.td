@@ -77,7 +77,8 @@ def CommonIR_VLoadOp : CommonIR_Op<"vload"> {
   let description = [{
     With `index`, the read is a gather: index lane i selects the element of the
     tile that lands in lane i, so one index per result lane and the tile is not
-    read contiguously. The index tensor has the same shape as the result.
+    read contiguously. The index tensor has the same shape as the result and is
+    i32 (i16 is also accepted for 16-bit data).
 
     Example:
     ```mlir
@@ -111,7 +112,8 @@ def CommonIR_VStoreOp : CommonIR_Op<"vstore", [AttrSizedOperandSegments]> {
 
     An optional `index` makes the store a scatter: value lane i is written to
     element index[i] of the tile, so there is one index per value lane; the index
-    tensor has the same shape as the value.
+    tensor has the same shape as the value. Scatter currently requires 32-bit
+    value elements and i32 indices; the scalar store form takes no index.
 
     Example:
     ```mlir

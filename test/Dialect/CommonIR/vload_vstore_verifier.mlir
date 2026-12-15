@@ -92,12 +92,18 @@ func.func @too_wide(%b: !tile.buf<[128], f32, ub>) -> tensor<128xf32> {
 
 // -----
 
-func.func @load_store_dist(%b: !tile.buf<[64], f32, ub>, %v: tensor<64xf32>) -> tensor<64xf32> {
+func.func @load_store_dist_load(%b: !tile.buf<[64], f32, ub>) -> tensor<64xf32> {
   // expected-error@+1 {{'tile.vload' op unknown dist hint 'NORM_B32' for tile.vload; it is a store distribution, not a load distribution}}
   %0 = tile.vload %b {dist = "NORM_B32"} : !tile.buf<[64], f32, ub> -> tensor<64xf32>
+  return %0 : tensor<64xf32>
+}
+
+// -----
+
+func.func @load_store_dist_store(%b: !tile.buf<[64], f32, ub>, %v: tensor<64xf32>) {
   // expected-error@+1 {{'tile.vstore' op unknown dist hint 'NORM' for tile.vstore; it is a load distribution, not a store distribution}}
   tile.vstore %b, %v {dist = "NORM"} : !tile.buf<[64], f32, ub>, tensor<64xf32>
-  return %0 : tensor<64xf32>
+  return
 }
 
 // -----
@@ -105,5 +111,36 @@ func.func @load_store_dist(%b: !tile.buf<[64], f32, ub>, %v: tensor<64xf32>) -> 
 func.func @dist_typo(%b: !tile.buf<[64], f32, ub>) -> tensor<64xf32> {
   // expected-error@+1 {{'tile.vload' op unknown dist hint 'NOT_A_DIST' for tile.vload}}
   %0 = tile.vload %b {dist = "NOT_A_DIST"} : !tile.buf<[64], f32, ub> -> tensor<64xf32>
+  return %0 : tensor<64xf32>
+}
+
+// -----
+
+func.func @scatter_16bit_elements(%b: !tile.buf<[64], f16, ub>, %v: tensor<64xf16>, %idx: tensor<64xi32>) {
+  // expected-error@+1 {{'tile.vstore' op scatter supports 32-bit element types only}}
+  tile.vstore %b, %v[%idx] : !tile.buf<[64], f16, ub>, tensor<64xf16>[tensor<64xi32>]
+  return
+}
+
+// -----
+
+func.func @scatter_16bit_index(%b: !tile.buf<[64], f32, ub>, %v: tensor<64xf32>, %idx: tensor<64xi16>) {
+  // expected-error@+1 {{'tile.vstore' op expects 32-bit scatter indices}}
+  tile.vstore %b, %v[%idx] : !tile.buf<[64], f32, ub>, tensor<64xf32>[tensor<64xi16>]
+  return
+}
+
+// -----
+
+func.func @gather_16bit_index(%b: !tile.buf<[64], f16, ub>, %idx: tensor<64xi16>) -> tensor<64xf16> {
+  %0 = tile.vload %b[%idx] : !tile.buf<[64], f16, ub>, tensor<64xi16> -> tensor<64xf16>
+  return %0 : tensor<64xf16>
+}
+
+// -----
+
+func.func @dintlv_hint(%b: !tile.buf<[64], f32, ub>) -> tensor<64xf32> {
+  // expected-error@+1 {{'tile.vload' op dist hint 'DINTLV_B32' is a two-register deinterleaving load and is not supported by the single-result hint path}}
+  %0 = tile.vload %b {dist = "DINTLV_B32"} : !tile.buf<[64], f32, ub> -> tensor<64xf32>
   return %0 : tensor<64xf32>
 }
