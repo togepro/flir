@@ -185,3 +185,10 @@ func.func @store_index_with_dist(%b: !tile.buf<[64], f32, ub>, %v: tensor<64xf32
   return
 }
 
+// -----
+
+func.func @zero_element_load(%b: !tile.buf<[0], f32, ub>) -> tensor<0xf32> {
+  // expected-error@+1 {{'tile.vload' op requires a non-empty tile (positive dimensions)}}
+  %0 = tile.vload %b : !tile.buf<[0], f32, ub> -> tensor<0xf32>
+  return %0 : tensor<0xf32>
+}

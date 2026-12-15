@@ -97,6 +97,9 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
     return op->emitOpError("requires a UB buffer");
   if (buffer.getShape().empty() || tensor.getRank() == 0)
     return op->emitOpError("requires a rank >= 1 tile");
+  if (llvm::any_of(buffer.getShape(),
+                   [](int64_t dim) { return dim <= 0; }))
+    return op->emitOpError("requires a non-empty tile (positive dimensions)");
   if (!tensor.hasStaticShape() || buffer.getShape() != tensor.getShape() ||
       buffer.getElementType() != tensor.getElementType())
     return op->emitOpError("expected a static tensor matching the buffer tile's "
