@@ -290,3 +290,27 @@ func.func @predicate_to_tensor(%src: !tile.buf<[256], i1, ub>) -> tensor<256xi1>
   %0 = tile.to_tensor %src : !tile.buf<[256], i1, ub> -> tensor<256xi1>
   return %0 : tensor<256xi1>
 }
+
+// -----
+
+func.func @predicate_store_buffer(%src: !tile.buf<[256], i1, ub>, %dst: !tt.ptr<f32>) {
+  // expected-error@+1 {{'tile.store' op store source cannot use a predicate (i1) UB buffer}}
+  tile.store %src -> %dst : !tile.buf<[256], i1, ub>, !tt.ptr<f32>
+  return
+}
+
+// -----
+
+func.func @predicate_load_source(%src: !tile.buf<[256], i1, ub>) -> tensor<256xi1> {
+  // expected-error@+1 {{'tile.load' op load source cannot use a predicate (i1) UB buffer}}
+  %0 = tile.load %src : !tile.buf<[256], i1, ub> -> tensor<256xi1>
+  return %0 : tensor<256xi1>
+}
+
+// -----
+
+func.func @predicate_load_result(%src: !tt.ptr<f32>) -> !tile.tensor<[256], i1, ub> {
+  // expected-error@+1 {{'tile.load' op load result cannot use a predicate (i1) UB buffer}}
+  %0 = tile.load %src : !tt.ptr<f32> -> !tile.tensor<[256], i1, ub>
+  return %0 : !tile.tensor<[256], i1, ub>
+}

@@ -96,9 +96,14 @@ static bool isPredicateTile(BufType buffer) {
 }
 
 static bool isPredicateUBBuffer(Value value) {
-  auto buffer = dyn_cast<BufType>(value.getType());
-  return buffer && buffer.getMemorySpace() == MemorySpace::UB &&
-         isPredicateTile(buffer);
+  if (auto buffer = dyn_cast<BufType>(value.getType()))
+    return buffer.getMemorySpace() == MemorySpace::UB &&
+           isPredicateTile(buffer);
+  if (auto tensor =
+          dyn_cast<mlir::triton::tile::TensorType>(value.getType()))
+    return tensor.getMemorySpace() == MemorySpace::UB &&
+           tensor.getElementType().isInteger(1);
+  return false;
 }
 
 static LogicalResult rejectPredicateBufferAccess(Operation *op, Value value,
@@ -346,6 +351,9 @@ LogicalResult CopyOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult LoadOp::verify() {
+  if (failed(rejectPredicateBufferAccess(*this, getSrc(), "load source")) ||
+      failed(rejectPredicateBufferAccess(*this, getResult(), "load result")))
+    return failure();
   return success();
 }
 
@@ -407,6 +415,9 @@ ParseResult LoadOp::parse(OpAsmParser &parser, OperationState &result) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult StoreOp::verify() {
+  if (failed(rejectPredicateBufferAccess(*this, getSrc(), "store source")) ||
+      failed(rejectPredicateBufferAccess(*this, getDst(), "store destination")))
+    return failure();
   return success();
 }
 
