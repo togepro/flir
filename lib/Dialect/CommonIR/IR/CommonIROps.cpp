@@ -91,6 +91,27 @@ static LogicalResult verifyDist(Operation *op, StringAttr dist, bool isLoad) {
                            << (isLoad ? "tile.vload" : "tile.vstore");
 }
 
+static bool isPredicateTile(BufType buffer) {
+  return buffer.getElementType().isInteger(1);
+}
+
+static bool isPredicateUBBuffer(Value value) {
+  auto buffer = dyn_cast<BufType>(value.getType());
+  return buffer && buffer.getMemorySpace() == MemorySpace::UB &&
+         isPredicateTile(buffer);
+}
+
+static LogicalResult rejectPredicateBufferAccess(Operation *op, Value value,
+                                                 StringRef role) {
+  if (!isPredicateUBBuffer(value))
+    return success();
+  return op->emitOpError()
+         << role
+         << " cannot use a predicate (i1) UB buffer: predicate buffers are "
+            "bit-packed and may only be accessed with tile.vload/tile.vstore, "
+            "tile.alloc, and tile.subview";
+}
+
 static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
                                       RankedTensorType tensor) {
   if (buffer.getMemorySpace() != MemorySpace::UB)
@@ -104,6 +125,16 @@ static LogicalResult verifyVregAccess(Operation *op, BufType buffer,
       buffer.getElementType() != tensor.getElementType())
     return op->emitOpError("expected a static tensor matching the buffer tile's "
                            "shape and element type");
+  if (isPredicateTile(buffer)) {
+    if (buffer.getShape().size() != 1)
+      return op->emitOpError("predicate tiles must be rank-1");
+    int64_t lanes = buffer.getShape()[0];
+    if (lanes != 64 && lanes != 128 && lanes != 256)
+      return op->emitOpError()
+             << "predicate tile must have 64, 128, or 256 elements "
+                "(pb32/pb16/pb8), got "
+             << lanes;
+  }
   int64_t bits = tensor.getNumElements() * tensor.getElementTypeBitWidth();
   if (bits > kVectorRegisterBits)
     return op->emitOpError() << "tile is " << bits << " bits, but one SIMD "
@@ -161,6 +192,18 @@ LogicalResult VLoadOp::verify() {
     return failure();
   if (failed(verifyVregAccess(*this, getSrc().getType(), getResult().getType())))
     return failure();
+  if (isPredicateTile(getSrc().getType())) {
+    if (getIndex())
+      return emitOpError(
+          "predicate tile load takes no index; pld is not a gather");
+    if (StringAttr dist = getDistAttr()) {
+      StringRef value = dist.getValue();
+      if (value != "NORM" && value != "US" && value != "DS")
+        return emitOpError()
+               << "predicate tile load only supports NORM, US, or DS dist hints";
+    }
+    return success();
+  }
   // A gather has one element index per result lane; the index tensor has the
   // same shape as the result (matching the mask rule).
   if (Value index = getIndex()) {
@@ -189,12 +232,29 @@ LogicalResult VStoreOp::verify() {
     return failure();
   BufType dst = getDst().getType();
   auto tensor = dyn_cast<RankedTensorType>(getValue().getType());
+  bool predicate = isPredicateTile(dst);
   if (!tensor) {
     // The scalar form: a whole-tile reduction read back into one lane.
+    if (predicate)
+      return emitOpError(
+          "predicate tile store requires a predicate tensor value");
     if (failed(verifyScalarVregAccess(*this, dst, getValue().getType())))
       return failure();
   } else if (failed(verifyVregAccess(*this, dst, tensor))) {
     return failure();
+  }
+  if (predicate) {
+    if (getIndex())
+      return emitOpError("predicate tile store takes no index");
+    if (getMask())
+      return emitOpError(
+          "predicate tile store is unmasked and takes no mask");
+    if (StringAttr dist = getDistAttr()) {
+      if (dist.getValue() != "NORM_B8")
+        return emitOpError()
+               << "predicate tile store only supports NORM_B8 or no dist hint";
+    }
+    return success();
   }
   // A scatter writes value lane i at element index[i] of the tile.
   if (Value index = getIndex()) {
@@ -250,6 +310,9 @@ LogicalResult GmOffsetOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult CopyOp::verify() {
+  if (failed(rejectPredicateBufferAccess(*this, getSrc(), "source")) ||
+      failed(rejectPredicateBufferAccess(*this, getDst(), "destination")))
+    return failure();
   if (getPredication().size() > 2)
     return emitOpError("expected at most a mask and a fill value");
   if (!getMask())
@@ -403,7 +466,7 @@ ParseResult StoreOp::parse(OpAsmParser &parser, OperationState &result) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult VecFillOp::verify() {
-  return success();
+  return rejectPredicateBufferAccess(*this, getBuf(), "vec_fill destination");
 }
 
 //===----------------------------------------------------------------------===//
@@ -459,6 +522,8 @@ LogicalResult CastOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult ToTensorOp::verify() {
+  if (failed(rejectPredicateBufferAccess(*this, getSrc(), "to_tensor source")))
+    return failure();
   auto result = cast<ShapedType>(getResult().getType());
   if (isa<RankedTensorType>(result))
     return success();
@@ -475,7 +540,7 @@ LogicalResult ToTensorOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult StoreTensorOp::verify() {
-  return success();
+  return rejectPredicateBufferAccess(*this, getDst(), "store_tensor destination");
 }
 
 //===----------------------------------------------------------------------===//

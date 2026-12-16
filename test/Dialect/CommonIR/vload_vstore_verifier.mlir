@@ -192,3 +192,101 @@ func.func @zero_element_load(%b: !tile.buf<[0], f32, ub>) -> tensor<0xf32> {
   %0 = tile.vload %b : !tile.buf<[0], f32, ub> -> tensor<0xf32>
   return %0 : tensor<0xf32>
 }
+
+// -----
+
+// Predicate tiles: valid widths/densities, hints, and round trips.
+func.func @predicate_tiles_valid(%b256: !tile.buf<[256], i1, ub>,
+                                %b128: !tile.buf<[128], i1, ub>,
+                                %b64: !tile.buf<[64], i1, ub>,
+                                %p256: tensor<256xi1>,
+                                %p128: tensor<128xi1>,
+                                %p64: tensor<64xi1>) {
+  %0 = tile.vload %b256 {dist = "NORM"} : !tile.buf<[256], i1, ub> -> tensor<256xi1>
+  %1 = tile.vload %b128 {dist = "US"} : !tile.buf<[128], i1, ub> -> tensor<128xi1>
+  %2 = tile.vload %b64 {dist = "DS"} : !tile.buf<[64], i1, ub> -> tensor<64xi1>
+  tile.vstore %b256, %p256 : !tile.buf<[256], i1, ub>, tensor<256xi1>
+  tile.vstore %b128, %p128 {dist = "NORM_B8"} : !tile.buf<[128], i1, ub>, tensor<128xi1>
+  tile.vstore %b64, %p64 : !tile.buf<[64], i1, ub>, tensor<64xi1>
+  return
+}
+
+// -----
+
+func.func @predicate_bad_width(%b: !tile.buf<[32], i1, ub>) -> tensor<32xi1> {
+  // expected-error@+1 {{'tile.vload' op predicate tile must have 64, 128, or 256 elements (pb32/pb16/pb8), got 32}}
+  %0 = tile.vload %b : !tile.buf<[32], i1, ub> -> tensor<32xi1>
+  return %0 : tensor<32xi1>
+}
+
+// -----
+
+func.func @predicate_rank2(%b: !tile.buf<[2, 128], i1, ub>) -> tensor<2x128xi1> {
+  // expected-error@+1 {{'tile.vload' op predicate tiles must be rank-1}}
+  %0 = tile.vload %b : !tile.buf<[2, 128], i1, ub> -> tensor<2x128xi1>
+  return %0 : tensor<2x128xi1>
+}
+
+// -----
+
+func.func @predicate_load_index(%b: !tile.buf<[256], i1, ub>, %idx: tensor<256xi32>) -> tensor<256xi1> {
+  // expected-error@+1 {{'tile.vload' op predicate tile load takes no index; pld is not a gather}}
+  %0 = tile.vload %b[%idx] : !tile.buf<[256], i1, ub>, tensor<256xi32> -> tensor<256xi1>
+  return %0 : tensor<256xi1>
+}
+
+// -----
+
+func.func @predicate_load_bad_dist(%b: !tile.buf<[256], i1, ub>) -> tensor<256xi1> {
+  // expected-error@+1 {{'tile.vload' op predicate tile load only supports NORM, US, or DS dist hints}}
+  %0 = tile.vload %b {dist = "BRC_B32"} : !tile.buf<[256], i1, ub> -> tensor<256xi1>
+  return %0 : tensor<256xi1>
+}
+
+// -----
+
+func.func @predicate_store_mask(%b: !tile.buf<[256], i1, ub>, %v: tensor<256xi1>, %m: tensor<256xi1>) {
+  // expected-error@+1 {{'tile.vstore' op predicate tile store is unmasked and takes no mask}}
+  tile.vstore %b, %v mask %m : !tile.buf<[256], i1, ub>, tensor<256xi1> mask tensor<256xi1>
+  return
+}
+
+// -----
+
+func.func @predicate_store_index(%b: !tile.buf<[256], i1, ub>, %v: tensor<256xi1>, %idx: tensor<256xi32>) {
+  // expected-error@+1 {{'tile.vstore' op predicate tile store takes no index}}
+  tile.vstore %b, %v[%idx] : !tile.buf<[256], i1, ub>, tensor<256xi1>[tensor<256xi32>]
+  return
+}
+
+// -----
+
+func.func @predicate_store_bad_dist(%b: !tile.buf<[256], i1, ub>, %v: tensor<256xi1>) {
+  // expected-error@+1 {{'tile.vstore' op predicate tile store only supports NORM_B8 or no dist hint}}
+  tile.vstore %b, %v {dist = "ONEPT_B8"} : !tile.buf<[256], i1, ub>, tensor<256xi1>
+  return
+}
+
+// -----
+
+func.func @predicate_store_scalar(%b: !tile.buf<[256], i1, ub>, %s: i1) {
+  // expected-error@+1 {{'tile.vstore' op predicate tile store requires a predicate tensor value}}
+  tile.vstore %b, %s : !tile.buf<[256], i1, ub>, i1
+  return
+}
+
+// -----
+
+func.func @predicate_copy_buffer(%src: !tile.buf<[256], i1, ub>, %dst: !tile.buf<[256], i1, ub>) {
+  // expected-error@+1 {{'tile.copy' op source cannot use a predicate (i1) UB buffer}}
+  tile.copy %src -> %dst : !tile.buf<[256], i1, ub>, !tile.buf<[256], i1, ub>
+  return
+}
+
+// -----
+
+func.func @predicate_to_tensor(%src: !tile.buf<[256], i1, ub>) -> tensor<256xi1> {
+  // expected-error@+1 {{'tile.to_tensor' op to_tensor source cannot use a predicate (i1) UB buffer}}
+  %0 = tile.to_tensor %src : !tile.buf<[256], i1, ub> -> tensor<256xi1>
+  return %0 : tensor<256xi1>
+}
