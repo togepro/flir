@@ -827,13 +827,17 @@ LogicalResult MaskState::parseLoopIterArg(Value v, const Location loc,
     //
     // Because the PtrAnalysis's pre-pass already sets up the offsets,
     // we can create a new MaskState for each loop iteration by adding the
-    // original MaskState with the current iter-arg, which is at `argIndex +
-    // 1`.
+    // original MaskState with the offset iter-arg that follows the structured
+    // tensor result at `argIndex + 1`.
     //
     // This will not work for nested loop scenarios, which would need a
     // more robust implementation.
-    if (failed(this->addStateScalar(
-            lhsState, forOp.getRegionIterArgs()[argIndex + 1], loc, builder))) {
+    auto regionIterArgs = forOp.getRegionIterArgs();
+    size_t nextIndex = static_cast<size_t>(argIndex) + 1;
+    if (nextIndex >= regionIterArgs.size())
+      return failure();
+    if (failed(this->addStateScalar(lhsState, regionIterArgs[nextIndex], loc,
+                                    builder))) {
       return failure();
     }
 

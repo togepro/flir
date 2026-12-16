@@ -80,6 +80,30 @@ padMaskOffsets(int rank, SmallVector<OpFoldResult> offsets, OpBuilder &b) {
   return offsets;
 }
 
+// A zero-length subview must not use an offset equal to the source dimension:
+// the slice verifier rejects `[dim, size 0)` even though it is empty. Clamp
+// the offset to 0 when the size is zero, using a runtime select when only the
+// size is dynamic.
+static OpFoldResult clampZeroSizeOffset(OpFoldResult offset, OpFoldResult size,
+                                        Location loc,
+                                        ConversionPatternRewriter &rewriter) {
+  if (auto sizeAttr = getIntAttr(size)) {
+    if (*sizeAttr == 0)
+      return rewriter.getIndexAttr(0);
+    return offset;
+  }
+  if (auto offsetAttr = getIntAttr(offset);
+      offsetAttr && *offsetAttr == 0)
+    return offset;
+  Value zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
+  Value sizeValue = ofrToIndexValue(size, loc, rewriter);
+  Value offsetValue = ofrToIndexValue(offset, loc, rewriter);
+  Value isEmpty = arith::CmpIOp::create(
+      rewriter, loc, arith::CmpIPredicate::eq, sizeValue, zero);
+  return arith::SelectOp::create(rewriter, loc, isEmpty, zero, offsetValue)
+      .getResult();
+}
+
 namespace {
 
 struct MakeTensorPtrConverter
@@ -459,72 +483,63 @@ private:
   using OpConversionPattern<tts::LoadOp>::OpConversionPattern;
 
   void createSideBySideCopies(Value block1, Value block2, Value dst,
+                              ArrayRef<OpFoldResult> dstBaseOffsets,
                               Location loc,
                               ConversionPatternRewriter &rewriter) const {
+    OpFoldResult one = rewriter.getIndexAttr(1);
+    OpFoldResult block1Row =
+        memref::DimOp::create(rewriter, loc, block1, 0).getResult();
+    OpFoldResult block1Col =
+        memref::DimOp::create(rewriter, loc, block1, 1).getResult();
+    OpFoldResult block2Row =
+        memref::DimOp::create(rewriter, loc, block2, 0).getResult();
+    OpFoldResult block2Col =
+        memref::DimOp::create(rewriter, loc, block2, 1).getResult();
 
-    auto zero =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getIndexAttr(0));
-
-    auto one =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getIndexAttr(1));
-
-    Value block1Row = memref::DimOp::create(rewriter, loc, block1, 0);
-    Value block1Col = memref::DimOp::create(rewriter, loc, block1, 1);
-
-    Value block2Row = memref::DimOp::create(rewriter, loc, block2, 0);
-    Value block2Col = memref::DimOp::create(rewriter, loc, block2, 1);
+    SmallVector<OpFoldResult> strides{one, one};
+    SmallVector<OpFoldResult> sizes1{block1Row, block1Col};
+    SmallVector<OpFoldResult> sizes2{block2Row, block2Col};
+    SmallVector<OpFoldResult> dstOffsets1{dstBaseOffsets[0],
+                                          dstBaseOffsets[1]};
+    SmallVector<OpFoldResult> dstOffsets2{
+        dstBaseOffsets[0],
+        addOFRs(dstBaseOffsets[1], block1Col, loc, rewriter)};
 
     auto block1Dst =
-        memref::SubViewOp::create(rewriter, loc, dst, /* offsets */
-                                           ValueRange{zero, zero},
-                                           /* sizes */
-                                           ValueRange{block1Row, block1Col},
-                                           /* strides */
-                                           ValueRange{one, one});
-
+        createSubview(dst, dstOffsets1, sizes1, strides, loc, rewriter);
     auto block2Dst =
-        memref::SubViewOp::create(rewriter, loc, dst,
-                                           /* offsets */
-                                           ValueRange{zero, block1Col},
-                                           /* sizes */
-                                           ValueRange{block2Row, block2Col},
-                                           /* strides */
-                                           ValueRange{one, one});
+        createSubview(dst, dstOffsets2, sizes2, strides, loc, rewriter);
 
     memref::CopyOp::create(rewriter, loc, block1, block1Dst);
     memref::CopyOp::create(rewriter, loc, block2, block2Dst);
   }
 
-  void createStackedCopies(Value block1, Value block2, Value dst, Location loc,
+  void createStackedCopies(Value block1, Value block2, Value dst,
+                           ArrayRef<OpFoldResult> dstBaseOffsets, Location loc,
                            ConversionPatternRewriter &rewriter) const {
+    OpFoldResult one = rewriter.getIndexAttr(1);
+    OpFoldResult block1Row =
+        memref::DimOp::create(rewriter, loc, block1, 0).getResult();
+    OpFoldResult block1Col =
+        memref::DimOp::create(rewriter, loc, block1, 1).getResult();
+    OpFoldResult block2Row =
+        memref::DimOp::create(rewriter, loc, block2, 0).getResult();
+    OpFoldResult block2Col =
+        memref::DimOp::create(rewriter, loc, block2, 1).getResult();
 
-    auto zero =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getIndexAttr(0));
-    auto one =
-        arith::ConstantOp::create(rewriter, loc, rewriter.getIndexAttr(1));
-
-    Value block1Row = memref::DimOp::create(rewriter, loc, block1, 0);
-    Value block1Col = memref::DimOp::create(rewriter, loc, block1, 1);
-
-    Value block2Row = memref::DimOp::create(rewriter, loc, block2, 0);
-    Value block2Col = memref::DimOp::create(rewriter, loc, block2, 1);
+    SmallVector<OpFoldResult> strides{one, one};
+    SmallVector<OpFoldResult> sizes1{block1Row, block1Col};
+    SmallVector<OpFoldResult> sizes2{block2Row, block2Col};
+    SmallVector<OpFoldResult> dstOffsets1{dstBaseOffsets[0],
+                                          dstBaseOffsets[1]};
+    SmallVector<OpFoldResult> dstOffsets2{
+        addOFRs(dstBaseOffsets[0], block1Row, loc, rewriter),
+        dstBaseOffsets[1]};
 
     auto block1Dst =
-        memref::SubViewOp::create(rewriter, loc, dst, /* offsets */
-                                           ValueRange{zero, zero},
-                                           /* sizes */
-                                           ValueRange{block1Row, block1Col},
-                                           /* strides */
-                                           ValueRange{one, one});
-
+        createSubview(dst, dstOffsets1, sizes1, strides, loc, rewriter);
     auto block2Dst =
-        memref::SubViewOp::create(rewriter, loc, dst,
-                                           /* offsets */
-                                           ValueRange{block1Row, zero},
-                                           /* sizes */
-                                           ValueRange{block2Row, block2Col},
-                                           /* strides */
-                                           ValueRange{one, one});
+        createSubview(dst, dstOffsets2, sizes2, strides, loc, rewriter);
 
     memref::CopyOp::create(rewriter, loc, block1, block1Dst);
     memref::CopyOp::create(rewriter, loc, block2, block2Dst);
@@ -564,18 +579,28 @@ private:
         subOFRs(colOffset, srcColOffset1, loc, rewriter);
     OpFoldResult dstColOffset2 =
         addOFRs(colOffset, colSize1, loc, rewriter);
+    OpFoldResult dstRowOffset =
+        addOFRs(dstBaseOffsets[0], rowOffset, loc, rewriter);
+    OpFoldResult dstColOffset1 =
+        addOFRs(dstBaseOffsets[1], colOffset, loc, rewriter);
+    OpFoldResult dstColOffset2Base =
+        addOFRs(dstBaseOffsets[1], dstColOffset2, loc, rewriter);
     OpFoldResult one = rewriter.getIndexAttr(1);
     SmallVector<OpFoldResult> strides{one, one};
-    SmallVector<OpFoldResult> srcOffsets1{rowOffset, srcColOffset1};
     SmallVector<OpFoldResult> srcSizes1{rowSize, colSize1};
-    SmallVector<OpFoldResult> srcOffsets2{rowOffset, srcColOffset2};
     SmallVector<OpFoldResult> srcSizes2{rowSize, colSize2};
+    SmallVector<OpFoldResult> srcOffsets1{
+        clampZeroSizeOffset(rowOffset, rowSize, loc, rewriter),
+        clampZeroSizeOffset(srcColOffset1, colSize1, loc, rewriter)};
+    SmallVector<OpFoldResult> srcOffsets2{
+        clampZeroSizeOffset(rowOffset, rowSize, loc, rewriter),
+        clampZeroSizeOffset(srcColOffset2, colSize2, loc, rewriter)};
     SmallVector<OpFoldResult> dstOffsets1{
-        addOFRs(dstBaseOffsets[0], rowOffset, loc, rewriter),
-        addOFRs(dstBaseOffsets[1], colOffset, loc, rewriter)};
+        clampZeroSizeOffset(dstRowOffset, rowSize, loc, rewriter),
+        clampZeroSizeOffset(dstColOffset1, colSize1, loc, rewriter)};
     SmallVector<OpFoldResult> dstOffsets2{
-        addOFRs(dstBaseOffsets[0], rowOffset, loc, rewriter),
-        addOFRs(dstBaseOffsets[1], dstColOffset2, loc, rewriter)};
+        clampZeroSizeOffset(dstRowOffset, rowSize, loc, rewriter),
+        clampZeroSizeOffset(dstColOffset2Base, colSize2, loc, rewriter)};
 
     auto sv1 =
         createSubview(block1, srcOffsets1, srcSizes1, strides, loc, rewriter);
@@ -606,18 +631,28 @@ private:
         subOFRs(rowOffset, srcRowOffset1, loc, rewriter);
     OpFoldResult dstRowOffset2 =
         addOFRs(rowOffset, rowSize1, loc, rewriter);
+    OpFoldResult dstRowOffset1Base =
+        addOFRs(dstBaseOffsets[0], rowOffset, loc, rewriter);
+    OpFoldResult dstRowOffset2Base =
+        addOFRs(dstBaseOffsets[0], dstRowOffset2, loc, rewriter);
+    OpFoldResult dstColOffsetBase =
+        addOFRs(dstBaseOffsets[1], colOffset, loc, rewriter);
     OpFoldResult one = rewriter.getIndexAttr(1);
     SmallVector<OpFoldResult> strides{one, one};
-    SmallVector<OpFoldResult> srcOffsets1{srcRowOffset1, colOffset};
     SmallVector<OpFoldResult> srcSizes1{rowSize1, colSize};
-    SmallVector<OpFoldResult> srcOffsets2{srcRowOffset2, colOffset};
     SmallVector<OpFoldResult> srcSizes2{rowSize2, colSize};
+    SmallVector<OpFoldResult> srcOffsets1{
+        clampZeroSizeOffset(srcRowOffset1, rowSize1, loc, rewriter),
+        clampZeroSizeOffset(colOffset, colSize, loc, rewriter)};
+    SmallVector<OpFoldResult> srcOffsets2{
+        clampZeroSizeOffset(srcRowOffset2, rowSize2, loc, rewriter),
+        clampZeroSizeOffset(colOffset, colSize, loc, rewriter)};
     SmallVector<OpFoldResult> dstOffsets1{
-        addOFRs(dstBaseOffsets[0], rowOffset, loc, rewriter),
-        addOFRs(dstBaseOffsets[1], colOffset, loc, rewriter)};
+        clampZeroSizeOffset(dstRowOffset1Base, rowSize1, loc, rewriter),
+        clampZeroSizeOffset(dstColOffsetBase, colSize, loc, rewriter)};
     SmallVector<OpFoldResult> dstOffsets2{
-        addOFRs(dstBaseOffsets[0], dstRowOffset2, loc, rewriter),
-        addOFRs(dstBaseOffsets[1], colOffset, loc, rewriter)};
+        clampZeroSizeOffset(dstRowOffset2Base, rowSize2, loc, rewriter),
+        clampZeroSizeOffset(dstColOffsetBase, colSize, loc, rewriter)};
 
     auto sv1 =
         createSubview(block1, srcOffsets1, srcSizes1, strides, loc, rewriter);
@@ -701,8 +736,11 @@ private:
     assert(!other && "other value used in non-masked load");
 
     auto ptrDefiningOp = ptr.getDefiningOp();
-    if (ptrDefiningOp->hasAttr(WRAP_SIDE_BY_SIDE) ||
-        ptrDefiningOp->hasAttr(WRAP_STACKED)) {
+    bool isSharedMemory =
+        cast<MemRefType>(alloc.getType()).getMemorySpaceAsInt() == 8;
+    if (ptrDefiningOp &&
+        (ptrDefiningOp->hasAttr(WRAP_SIDE_BY_SIDE) ||
+         ptrDefiningOp->hasAttr(WRAP_STACKED))) {
 
       auto unrealizedCast = cast<UnrealizedConversionCastOp>(ptrDefiningOp);
       auto memrefs = unrealizedCast.getOperands();
@@ -710,37 +748,55 @@ private:
       auto block1 = memrefs[0];
       auto block2 = memrefs[1];
 
+      SmallVector<OpFoldResult> dstBaseOffsets(
+          tensorType.getRank(), rewriter.getIndexAttr(0));
+      memref::SubViewOp tensorSubview;
+      if (isSharedMemory) {
+        tensorSubview = createTensorSubview(op, alloc, rewriter);
+        tensorSubview->setAttr("flagtree_hints",
+                               rewriter.getStringAttr("shared_memory"));
+        dstBaseOffsets = tensorSubview.getMixedOffsets();
+      }
+
       if (unrealizedCast->hasAttr(WRAP_SIDE_BY_SIDE)) {
-        createSideBySideCopies(block1, block2, alloc, loc, rewriter);
+        createSideBySideCopies(block1, block2, alloc, dstBaseOffsets, loc,
+                               rewriter);
       } else if (unrealizedCast->hasAttr(WRAP_STACKED)) {
-        createStackedCopies(block1, block2, alloc, loc, rewriter);
+        createStackedCopies(block1, block2, alloc, dstBaseOffsets, loc,
+                            rewriter);
       } else {
         llvm_unreachable("unexpected wraparound type");
       }
-    } else {
-      if (cast<MemRefType>(alloc.getType()).getMemorySpaceAsInt() == 8) {
-        // tensorSubview represents moving data to the space of the
-        // corresponding TEC in shared memory and converting it into tensor form
-        SmallVector<OpFoldResult> strides(tensorType.getRank(),
-                                          rewriter.getIndexAttr(1));
-        auto tensorSubview = createTensorSubview(op, alloc, rewriter);
-        tensorSubview->setAttr("flagtree_hints",
-                               rewriter.getStringAttr("shared_memory"));
-        memref::CopyOp::create(rewriter, loc, ptr, tensorSubview);
-        Value tensor = bufferization::ToTensorOp::create(rewriter,
-            loc, tensorType, tensorSubview, true /* restrict */,
+
+      rewriter.eraseOp(unrealizedCast);
+      if (isSharedMemory) {
+        Value tensor = bufferization::ToTensorOp::create(
+            rewriter, loc, tensorType, tensorSubview, true /* restrict */,
             true /* writable */);
         rewriter.replaceOp(op, tensor);
-      } else {
-        auto copyOp = memref::CopyOp::create(rewriter, loc, ptr, alloc);
-        auto strAttr = op->getAttrOfType<mlir::StringAttr>("flagtree_hints");
-        if (strAttr && !strAttr.getValue().empty()) {
-          copyOp->setAttr("flagtree_hints", strAttr);
-        }
+        return success();
+      }
+    } else if (isSharedMemory) {
+      // tensorSubview represents moving data to the space of the
+      // corresponding TEC in shared memory and converting it into tensor form
+      auto tensorSubview = createTensorSubview(op, alloc, rewriter);
+      tensorSubview->setAttr("flagtree_hints",
+                             rewriter.getStringAttr("shared_memory"));
+      memref::CopyOp::create(rewriter, loc, ptr, tensorSubview);
+      Value tensor = bufferization::ToTensorOp::create(
+          rewriter, loc, tensorType, tensorSubview, true /* restrict */,
+          true /* writable */);
+      rewriter.replaceOp(op, tensor);
+      return success();
+    } else {
+      auto copyOp = memref::CopyOp::create(rewriter, loc, ptr, alloc);
+      auto strAttr = op->getAttrOfType<mlir::StringAttr>("flagtree_hints");
+      if (strAttr && !strAttr.getValue().empty()) {
+        copyOp->setAttr("flagtree_hints", strAttr);
       }
     }
 
-    if (cast<MemRefType>(alloc.getType()).getMemorySpaceAsInt() != 8) {
+    if (!isSharedMemory) {
       Value tensor = bufferization::ToTensorOp::create(rewriter,
           loc, tensorType, alloc, true /* restrict */, true /* writable */);
       rewriter.replaceOp(op, tensor);
@@ -844,8 +900,9 @@ private:
     }
 
     auto ptrDefiningOp = ptr.getDefiningOp();
-    if (ptrDefiningOp->hasAttr(WRAP_SIDE_BY_SIDE) ||
-        ptrDefiningOp->hasAttr(WRAP_STACKED)) {
+    if (ptrDefiningOp &&
+        (ptrDefiningOp->hasAttr(WRAP_SIDE_BY_SIDE) ||
+         ptrDefiningOp->hasAttr(WRAP_STACKED))) {
 
       auto unrealizedCast = cast<UnrealizedConversionCastOp>(ptrDefiningOp);
 
