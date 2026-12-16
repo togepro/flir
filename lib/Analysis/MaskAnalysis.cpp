@@ -278,11 +278,10 @@ LogicalResult MaskState::addStateScalar(const MaskState &state,
   end = addOFRs(state.end, scalar, loc, builder);
   dims = state.dims;
   offsets = state.offsets;
-  // Adding `scalar` to every lane value shifts a valid interval [lo, hi) in
-  // value space to [lo - scalar, hi - scalar). Clamp the lower bound at 0.
-  for (auto &off : offsets)
-    off = maxOFRs(subOFRs(off, scalar, loc, builder),
-                  builder.getIndexAttr(0), loc, builder);
+  // Only the value-space range [start, end) shifts. Per-dimension offsets are
+  // lane-space interval bounds derived later by parseCmp; shifting them here
+  // would leak the scalar adjustment into unrelated dimensions (for example
+  // the size-1 axis of an expand_dims'd range).
   return success();
 }
 
@@ -293,9 +292,7 @@ LogicalResult MaskState::subStateScalar(const MaskState &state,
   end = subOFRs(state.end, scalar, loc, builder);
   dims = state.dims;
   offsets = state.offsets;
-  // Subtracting `scalar` shifts the interval to [lo + scalar, hi + scalar).
-  for (auto &off : offsets)
-    off = addOFRs(off, scalar, loc, builder);
+  // See addStateScalar: scalar arithmetic changes value-space bounds only.
   return success();
 }
 
